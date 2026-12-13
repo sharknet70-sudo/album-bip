@@ -317,6 +317,14 @@ body{background:var(--bg-app);display:flex;justify-content:center;align-items:fl
 .banner-respaldo-btns button{border:none;border-radius:6px;padding:6px 10px;font-size:var(--font-size-xs);font-weight:bold;cursor:pointer;}
 .banner-respaldo-btns button:first-child{background:#b45309;color:white;}
 .banner-respaldo-btns button:last-child{background:transparent;color:var(--text-secondary);}
+.banner-perdida{display:none;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;background:rgba(220,38,38,0.15);border:1px solid #dc2626;border-radius:10px;padding:8px 10px;margin:0 14px 10px;font-size:var(--font-size-xs);color:var(--text-primary);}
+.banner-perdida.activo{display:flex;}
+.banner-perdida-btns{display:flex;gap:6px;}
+.banner-perdida-btns button{border:none;border-radius:6px;padding:6px 10px;font-size:var(--font-size-xs);font-weight:bold;cursor:pointer;}
+.banner-perdida-btns button:first-child{background:#dc2626;color:white;}
+.banner-perdida-btns button:last-child{background:transparent;color:var(--text-secondary);}
+.modo-solo-tarjetas .banner-perdida{display:none !important;}
+.estado-almacen{font-size:var(--font-size-xs);color:var(--text-secondary);white-space:pre-line;line-height:1.5;padding:4px 2px;}
 
 /* ── DIÁLOGO PROPIO ─────────────────────────────────────────────────────── */
 .dialogo-overlay{position:fixed;inset:0;background:rgba(0,0,0,0.55);z-index:600;display:none;align-items:center;justify-content:center;padding:24px;}
@@ -461,6 +469,13 @@ body{background:var(--bg-app);display:flex;justify-content:center;align-items:fl
     <div class="banner-respaldo-btns">
       <button onclick="exportarColeccion()">Copia de seguridad ahora</button>
       <button onclick="posponerBannerRespaldo()">Más tarde</button>
+    </div>
+  </div>
+  <div class="banner-perdida" id="bannerPerdida">
+    <span>⚠️ El navegador borró imágenes que estaban guardadas. Restaura tu copia de seguridad.</span>
+    <div class="banner-perdida-btns">
+      <button onclick="abrirConfig()">Restaurar copia</button>
+      <button onclick="aceptarEstadoActual()">Es normal</button>
     </div>
   </div>
   <div class="tabs" id="tabsBar">
@@ -660,6 +675,8 @@ body{background:var(--bg-app);display:flex;justify-content:center;align-items:fl
       <p style="font-size:var(--font-size-xs);color:var(--text-tertiary);margin-top:4px">Le pone el N° de orden a las tarjetas según su fecha, de la más antigua a la más nueva. Puedes numerar todo o solo las que aún no tienen número. Si no puede saber el lugar de alguna, te pregunta.</p>
       <button class="btn-datos" onclick="quitarTodosLosNumeros()">🧹 Quitar todos los números</button>
       <p style="font-size:var(--font-size-xs);color:var(--text-tertiary);margin-top:4px">Le quita el N° de orden a todas las tarjetas. Las tarjetas no se borran, solo pierden su número. No se puede deshacer, así que antes puedes hacer un respaldo.</p>
+      <p class="seccion-titulo" style="margin-top:16px">Protección de datos</p>
+      <div class="estado-almacen" id="estadoAlmacen">Comprobando…</div>
       <p class="seccion-titulo" style="margin-top:16px">Mis Datos</p>
       <button class="btn-datos" onclick="exportarColeccion()">📤 Exportar colección (Hacer respaldo)</button>
       <button class="btn-datos" onclick="document.getElementById('importInput').click()">📥 Importar colección (Cargar respaldo)</button>
@@ -1312,7 +1329,7 @@ function poblarDiasFecha(){
 poblarDiasFecha();
 
 // ── CONFIGURACIÓN ─────────────────────────────────────────────────────────────
-function abrirConfig(){document.getElementById('modal-config').classList.add('activa');}
+function abrirConfig(){document.getElementById('modal-config').classList.add('activa');refrescarEstadoAlmacen();}
 
 // Color de las barras del sistema (la de la hora arriba y la de los botones abajo): el mismo del encabezado del modo activo.
 function actualizarColorBarras(){
@@ -2440,7 +2457,7 @@ async function exportarColeccion(){
     const blob=await construirBlobRespaldo(null,catalogo,idsFotos||[],async id=>(await dbGet('fotos',id))||{id});
     const fecha=new Date().toISOString().split('T')[0];
     descargarBlob(blob,`album-bip-respaldo-${fecha}.json`);
-    try{localStorage.setItem('ULTIMO_EXPORT',Date.now().toString());}catch(e){}
+    try{localStorage.setItem('ULTIMO_EXPORT',Date.now().toString());localStorage.setItem('CAMBIOS_DESDE_EXPORT','0');}catch(e){}
     ocultarBannerRespaldo();
   }catch(err){
     console.error('Error al exportar:',err);
@@ -2541,7 +2558,9 @@ async function ejecutarImportReemplazar(){
       }
     });
   }catch(err){await avisarErrorGuardado(err);return;}
-  catalogo=datosCatalogo;respaldarEnLocalStorage();
+  catalogo=datosCatalogo;
+  perdidaDetectada=false;ocultarBannerPerdida(); // una restauración completa resuelve el aviso de pérdida
+  respaldarEnLocalStorage();
   renderizar();cerrarModal('modal-config');
   await mostrarAlerta('✅ Colección reemplazada correctamente.'+(fotosDescartadas?` (Se ignoraron ${fotosDescartadas} foto(s) del archivo que no correspondían a ninguna tarjeta.)`:''));
 }
@@ -2591,6 +2610,70 @@ function respaldarEnLocalStorage(){
     const liviano=catalogo.map(t=>{const c={...t};delete c.imgBase64;return c;});
     localStorage.setItem('DB_BIP_ALBUM_V2',JSON.stringify(liviano));
   }catch(e){}
+  // Cuenta los cambios guardados desde la última copia de seguridad (para el recordatorio)
+  try{localStorage.setItem('CAMBIOS_DESDE_EXPORT',String((parseInt(localStorage.getItem('CAMBIOS_DESDE_EXPORT')||'0',10)||0)+1));}catch(e){}
+  // Anota cuántas imágenes y fotos hay guardadas (para detectar si el navegador las borra)
+  actualizarSello();
+}
+
+// ── DETECTOR DE PÉRDIDA DE IMÁGENES ───────────────────────────────────────────
+// En cada guardado exitoso se anota (en localStorage) cuántas tarjetas, portadas y fotos físicas hay.
+// Al abrir la app se compara con lo que realmente hay: si bajó de golpe, el navegador borró datos.
+let perdidaDetectada=false;
+function leerSello(){
+  try{const v=localStorage.getItem('BIP_SELLO');if(v){const o=JSON.parse(v);if(o&&typeof o.t==='number')return o;}}catch(e){}
+  return null;
+}
+async function actualizarSello(forzar){
+  if(perdidaDetectada&&!forzar)return; // no pisar el registro mientras haya una pérdida sin resolver
+  try{
+    const f=await dbTx('fotos','readonly',tx=>tx.objectStore('fotos').count());
+    const sello={t:catalogo.length,i:catalogo.filter(x=>x&&x.imgBase64).length,f:f||0,fecha:Date.now()};
+    localStorage.setItem('BIP_SELLO',JSON.stringify(sello));
+  }catch(e){}
+}
+// true si el valor bajó de forma sospechosa (a cero, o al menos 3 y más de un 20%)
+function cayo(antes,ahora){return antes>0&&(ahora===0||(antes-ahora>=3&&ahora<antes*0.8));}
+function mostrarBannerPerdida(){document.getElementById('bannerPerdida').classList.add('activo');}
+function ocultarBannerPerdida(){document.getElementById('bannerPerdida').classList.remove('activo');}
+async function aceptarEstadoActual(){
+  const ok=await mostrarConfirm('¿Seguro? La app tomará lo que hay ahora como correcto y dejará de mostrar este aviso. Si faltan imágenes, no se recuperarán a menos que importes una copia de seguridad.',{textoAceptar:'Sí, aceptar'});
+  if(!ok)return;
+  perdidaDetectada=false;ocultarBannerPerdida();
+  await actualizarSello(true);
+}
+
+// ── ESTADO DEL ALMACENAMIENTO (pantalla Configuración) ────────────────────────
+async function refrescarEstadoAlmacen(){
+  const el=document.getElementById('estadoAlmacen');if(!el)return;
+  const mb=n=>(n/1048576).toFixed(1).replace('.',',');
+  const lineas=[];
+  try{
+    if(navigator.storage&&navigator.storage.persisted){
+      let protegido=await navigator.storage.persisted();
+      if(!protegido&&navigator.storage.persist){try{protegido=await navigator.storage.persist();}catch(e){}}
+      lineas.push(protegido
+        ?'🔒 Almacenamiento protegido: SÍ. El navegador no debería borrar tus datos por falta de espacio.'
+        :'⚠️ Almacenamiento protegido: NO. El navegador podría borrar tus imágenes si el celular se queda sin espacio. Haz copias de seguridad seguido.');
+    }else{
+      lineas.push('ℹ️ Este navegador no permite comprobar si el almacenamiento está protegido.');
+    }
+    if(navigator.storage&&navigator.storage.estimate){
+      const e=await navigator.storage.estimate();
+      if(e&&typeof e.usage==='number')lineas.push('💽 Espacio que usa la app: '+mb(e.usage)+' MB (el navegador le permite hasta '+mb(e.quota)+' MB).');
+    }
+  }catch(e){}
+  try{
+    const ult=parseInt(localStorage.getItem('ULTIMO_EXPORT')||'0',10);
+    const cambios=parseInt(localStorage.getItem('CAMBIOS_DESDE_EXPORT')||'0',10)||0;
+    if(ult>0){
+      const dias=Math.floor((Date.now()-ult)/86400000);
+      lineas.push('💾 Última copia de seguridad: '+new Date(ult).toLocaleDateString('es-CL')+' (hace '+dias+' día'+(dias===1?'':'s')+'), con '+cambios+' cambio'+(cambios===1?'':'s')+' guardado'+(cambios===1?'':'s')+' desde entonces.');
+    }else{
+      lineas.push('💾 Aún no has hecho ninguna copia de seguridad desde este dispositivo.');
+    }
+  }catch(e){}
+  el.textContent=lineas.join('\n');
 }
 
 // Guarda TODO el catálogo en una sola transacción: o queda todo guardado o no cambia nada.
@@ -2678,14 +2761,16 @@ if(navigator.storage&&navigator.storage.persist){
 }
 
 // ── RECORDATORIO DE RESPALDO ───────────────────────────────────────────────────
-const DIAS_AVISO=14;
+const DIAS_AVISO=7;
+const CAMBIOS_AVISO=20;
 function revisarBannerRespaldo(){
   try{
     const ultimo=parseInt(localStorage.getItem('ULTIMO_EXPORT')||'0',10);
     const posp=parseInt(localStorage.getItem('POSPONER_EXPORT')||'0',10);
     const dias=(Date.now()-ultimo)/86400000;
     const diasDesdePosponer=(Date.now()-posp)/86400000;
-    if(dias>DIAS_AVISO&&diasDesdePosponer>3){
+    const cambios=parseInt(localStorage.getItem('CAMBIOS_DESDE_EXPORT')||'0',10)||0;
+    if((dias>DIAS_AVISO||cambios>=CAMBIOS_AVISO)&&diasDesdePosponer>3){
       document.getElementById('bannerRespaldo').classList.add('activo');
     }
   }catch(e){}
@@ -2709,20 +2794,29 @@ function leerRespaldoLocal(){
 }
 
 (async()=>{
-  let bdLista=false;
+  let bdLista=false,fotosEnBD=0,sinDatosEnIDB=false;
   try{
     await initDB();
     // 1. Intentar cargar desde IndexedDB (fuente principal)
     const enIDB=await dbGetAll('tarjetas');
+    try{fotosEnBD=(await dbTx('fotos','readonly',tx=>tx.objectStore('fotos').count()))||0;}catch(e){}
     if(enIDB.length>0){
       catalogo=enIDB;
     } else {
-      // 2. Si no hay nada en IDB, migrar desde localStorage
+      // 2. Si no hay nada en IDB, se muestran los textos del respaldo secundario (localStorage)
       catalogo=leerRespaldoLocal();
-      // Guardar en IDB para las próximas veces
-      if(catalogo.length>0){try{await guardarCatalogo();}catch(e){console.error(e);}}
+      sinDatosEnIDB=true;
     }
     bdLista=true;
+    // 3. Comparar con el registro del último guardado: ¿el navegador borró imágenes o tarjetas?
+    const sello=leerSello();
+    if(sello&&(cayo(sello.t,catalogo.length)||cayo(sello.i,catalogo.filter(x=>x&&x.imgBase64).length)||cayo(sello.f,fotosEnBD))){
+      perdidaDetectada=true;
+    }
+    // 4. Migración desde localStorage solo si NO hay pérdida (así no se oculta un borrado del navegador)
+    if(sinDatosEnIDB&&!perdidaDetectada&&catalogo.length>0){try{await guardarCatalogo();}catch(e){console.error(e);}}
+    // 5. Sin pérdida: dejar anotado el estado actual como referencia
+    if(!perdidaDetectada)await actualizarSello();
   }catch(err){
     console.error('No se pudo abrir la base de datos:',err);
     // Modo limitado: se muestra lo que haya en el respaldo secundario, pero no se puede guardar.
@@ -2731,6 +2825,12 @@ function leerRespaldoLocal(){
   restaurarOrden();
   renderizar();
   if(!bdLista)await mostrarAlerta('⚠️ No se pudo abrir la base de datos de este navegador (puede pasar en modo privado, con el almacenamiento lleno o bloqueado). La app abre en modo limitado: verás las tarjetas del respaldo secundario, pero los cambios NO se guardarán.');
+  if(perdidaDetectada){
+    mostrarBannerPerdida();
+    const sello=leerSello()||{i:0,f:0,t:0};
+    const iAhora=catalogo.filter(x=>x&&x.imgBase64).length;
+    await mostrarAlerta('⚠️ SE DETECTÓ UNA PÉRDIDA DE DATOS.\n\nEl navegador eliminó información que estaba guardada.\n• Portadas con imagen: antes '+sello.i+', ahora '+iAhora+'\n• Fotos físicas: antes '+sello.f+', ahora '+fotosEnBD+'\n• Tarjetas: antes '+sello.t+', ahora '+catalogo.length+'\n\nPara recuperarlas: toca ⚙️ → «Importar colección» → elige tu último respaldo completo → «Reemplazar todo».\n\nHasta entonces, la app no guardará ese registro de referencia, así que el aviso seguirá visible.');
+  }
 })();
 
 // ── SERVICE WORKER ────────────────────────────────────────────────────────────
